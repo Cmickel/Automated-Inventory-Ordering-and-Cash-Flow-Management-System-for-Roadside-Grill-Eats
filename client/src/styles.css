@@ -247,46 +247,67 @@ nav button.on {
 /* ---------- MAIN CONTENT ---------- */
 .page {
   flex: 1;
-  padding: 36px 44px;
+  padding: 60px 44px; /* Increased top/bottom padding */
   max-width: 1100px;
+  margin: 0 auto; /* THIS CENTERS THE CONTENT */
+  width: 100%;
   animation: rise 0.45s ease both;
 }
-@keyframes rise {
-  from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: none; }
+
+/* Increase Heading Sizes */
+h1 { 
+  font-size: 42px; 
+  font-weight: 800; 
+  margin-bottom: 8px;
 }
-h1 { font-size: 34px; font-weight: 800; }
-h2 { font-size: 21px; margin: 34px 0 14px; }
-.sub { color: var(--muted); margin: 6px 0 26px; }
-.empty {
-  color: var(--muted);
-  padding: 18px;
-  background: var(--card);
-  border-radius: 12px;
-  border: 1px dashed var(--line);
+h2 { 
+  font-size: 26px; 
+  margin: 40px 0 20px; 
+}
+.sub { 
+  color: var(--muted); 
+  margin: 0 0 36px; 
+  font-size: 18px; /* Bigger subtitle */
 }
 
-/* Stat cards */
+/* Make Stat Cards Bigger */
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 24px; /* More space between cards */
 }
-.stats.two { grid-template-columns: repeat(2, 1fr); margin-bottom: 20px; }
+.stats.two {
+  grid-template-columns: repeat(2, 1fr);
+  margin-bottom: 30px;
+}
 .stat {
   background: var(--card);
-  border-radius: 16px;
-  padding: 20px;
-  border-left: 6px solid var(--mustard);
+  border-radius: 20px; /* Slightly rounder */
+  padding: 28px 24px; /* More padding inside */
+  border-left: 8px solid var(--mustard); /* Thicker border */
 }
 .stat.red { border-color: var(--red); }
 .stat.green { border-color: var(--green); }
-.stat span { color: var(--muted); font-size: 14px; }
+.stat span { 
+  color: var(--muted); 
+  font-size: 16px; /* Bigger label text */
+}
 .stat b {
   display: block;
   font-family: "Bricolage Grotesque", sans-serif;
-  font-size: 28px;
-  margin-top: 6px;
+  font-size: 38px; /* Bigger numbers */
+  margin-top: 8px;
+}
+
+/* Make Empty State Bigger */
+.empty {
+  color: var(--muted);
+  padding: 24px;
+  background: var(--card);
+  border-radius: 16px;
+  border: 1px dashed var(--line);
+  font-size: 16px;
+  text-align: center; /* Center the "All ingredients are well stocked" text */
 }
 
 .alerts { list-style: none; padding: 0; display: grid; gap: 10px; }
