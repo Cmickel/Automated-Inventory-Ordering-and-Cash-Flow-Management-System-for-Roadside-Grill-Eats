@@ -1,16 +1,21 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import './styles.css';
  
 const peso = (n) => '₱' + Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
  
 const num = (n) => String(Number(Number(n).toFixed(2)));
  
-const api = async (url, body) => {
+const api = async (url, body, method) => {
+  const requestMethod = method || (body === undefined ? 'GET' : 'POST');
   let res;
   try {
-    res = await fetch('/api' + url, body === undefined ? undefined : {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
+    res = await fetch('/api' + url, body === undefined
+      ? { method: requestMethod }
+      : {
+          method: requestMethod,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
   } catch {
     throw new Error('Cannot reach the server. Is the API running?');
   }
@@ -42,8 +47,9 @@ function CountUp({ value, money }) {
 }
  
 const TABS = [
-  ['dashboard', '📊', 'Dashboard'], ['orders', '🧾', 'Orders'],
-  ['inventory', '📦', 'Inventory'], ['purchasing', '🚚', 'Purchasing'], ['cash', '💰', 'Cash Flow'],
+  ['dashboard', '📊', 'Dashboard'], ['orders', '🧾', 'Orders'], ['billing', '💳', 'Billing'],
+  ['inventory', '📦', 'Inventory'], ['records', '🗂️', 'Records'],
+  ['purchasing', '🚚', 'Purchasing'], ['cash', '💰', 'Cash Flow'],
 ];
  
 export default function App() {
@@ -54,6 +60,7 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState('checking');
   const [setupRequired, setSetupRequired] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
  
   const notify = (msg, bad) => { setToast({ msg, bad }); setTimeout(() => setToast(null), 3000); };
  
@@ -72,6 +79,11 @@ export default function App() {
  
   const load = useCallback(async () => {
     try {
+      if (user.role === 'customer') {
+        const [menu, orders] = await Promise.all([api('/menu'), api('/customer/orders')]);
+        setD({ dash: null, ing: [], menu, orders, po: [], cash: [] });
+        return;
+      }
       const [dash, ing, menu, orders, po, cash] = await Promise.all(
         ['/dashboard', '/ingredients', '/menu', '/orders', '/purchases', '/cash'].map((u) => api(u)));
       setD({ dash, ing, menu, orders, po, cash });
@@ -84,7 +96,7 @@ export default function App() {
         notify(e.message && e.status ? `Could not load data: ${e.message}` : 'Cannot reach the server. Start XAMPP MySQL and the API.', true);
       }
     }
-  }, []);
+  }, [user]);
   useEffect(() => { if (user) load(); }, [user, load]);
  
   const act = async (fn, okMsg) => {
@@ -104,6 +116,7 @@ export default function App() {
   const signOut = async () => {
     try {
       await api('/auth/logout', {});
+      setConfirmSignOut(false);
       setUser(null);
       setD({ dash: null, ing: [], menu: [], orders: [], po: [], cash: [] });
       setTab('dashboard');
@@ -117,19 +130,45 @@ export default function App() {
     return <AuthScreen error="Cannot reach the server. Start the API and MySQL, then try again." onRetry={checkSession} />;
   }
   if (!user) return <AuthScreen setupRequired={setupRequired} onAuthenticated={authenticate} />;
+  if (user.role === 'customer') {
+    return (
+      <>
+        <div className="customer-shell">
+          <header className="customer-header">
+            <b>🔥 Roadside Grill <small>&amp; Eats</small></b>
+            <div><span>{user.username}</span><button className="sign-out" onClick={() => setConfirmSignOut(true)}>Sign out</button></div>
+          </header>
+          <main className="page customer-page">
+            <Orders menu={d.menu} orders={d.orders} act={act} customerView />
+          </main>
+          {toast && <div className={'toast' + (toast.bad ? ' bad' : '')}>{toast.msg}</div>}
+        </div>
+        {confirmSignOut && (
+          <ConfirmationDialog
+            title="Sign out?"
+            message="You’ll need to sign in again to place orders or view your bills."
+            confirmLabel="Sign out"
+            onCancel={() => setConfirmSignOut(false)}
+            onConfirm={signOut}
+          />
+        )}
+      </>
+    );
+  }
  
   const initials = user.username.slice(0, 2).toUpperCase();
  
   const alertCount = d.dash?.alerts?.length || 0;
  
   return (
+    <>
     <div className="app">
       <aside className={'side' + (collapsed ? ' closed' : '')}>
         <div className="side-account">
           <div className="avatar">{initials}</div>
           <div className="account-text">
             <b>{user.username}</b>
-            <button className="sign-out" onClick={signOut}>Sign out</button>
+            <button className="sign-out" onClick={() => setConfirmSignOut(true)}>Sign out</button>
           </div>
         </div>
         <nav>
@@ -156,12 +195,56 @@ export default function App() {
       <main key={tab} className="page">
         {tab === 'dashboard' && <Dashboard dash={d.dash} />}
         {tab === 'orders' && <Orders menu={d.menu} orders={d.orders} act={act} />}
+        {tab === 'billing' && <Billing orders={d.orders} />}
         {tab === 'inventory' && <Inventory ing={d.ing} />}
+        {tab === 'records' && <Records ing={d.ing} menu={d.menu} act={act} />}
         {tab === 'purchasing' && <Purchasing ing={d.ing} po={d.po} act={act} />}
         {tab === 'cash' && <Cash cash={d.cash} dash={d.dash} />}
       </main>
  
       {toast && <div className={'toast' + (toast.bad ? ' bad' : '')}>{toast.msg}</div>}
+    </div>
+    {confirmSignOut && (
+      <ConfirmationDialog
+        title="Sign out?"
+        message="You’ll need to sign in again to access the restaurant workspace."
+        confirmLabel="Sign out"
+        onCancel={() => setConfirmSignOut(false)}
+        onConfirm={signOut}
+      />
+    )}
+    </>
+  );
+}
+
+function ConfirmationDialog({ title, message, confirmLabel, onCancel, onConfirm }) {
+  const confirmRef = useRef(null);
+
+  useEffect(() => {
+    confirmRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') onCancel();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onCancel]);
+
+  return (
+    <div className="confirmation-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onCancel();
+    }}>
+      <section className="confirmation-dialog" role="alertdialog" aria-modal="true"
+        aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
+        <span className="confirmation-icon" aria-hidden="true">✓</span>
+        <h2 id="confirmation-title">{title}</h2>
+        <p id="confirmation-message">{message}</p>
+        <div className="confirmation-actions">
+          <button type="button" className="confirmation-cancel" onClick={onCancel}>Cancel</button>
+          <button ref={confirmRef} type="button" className="confirmation-confirm" onClick={onConfirm}>
+            {confirmLabel}
+          </button>
+        </div>
+      </section>
     </div>
   );
 }
@@ -169,18 +252,55 @@ export default function App() {
 function AuthScreen({ setupRequired, onAuthenticated, checking, error, onRetry }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const creatingAccount = setupRequired;
+  const [authMode, setAuthMode] = useState('customer-signin');
+  const creatingAccount = setupRequired || authMode.endsWith('create');
+  const adminAccess = setupRequired || authMode.startsWith('admin');
  
+  const switchMode = (mode) => {
+    setAuthMode(mode);
+    setMessage('');
+  };
+
+  const showcase = setupRequired
+    ? {
+        eyebrow: 'ADMIN SETUP',
+        title: 'Protected admin setup',
+        text: 'Create the first admin account with your security code.',
+      }
+    : adminAccess
+      ? {
+          eyebrow: 'ADMIN ACCESS',
+          title: 'Management access',
+          text: 'Admin sign-in and account creation require the security code.',
+        }
+      : creatingAccount
+        ? {
+            eyebrow: 'CUSTOMER ACCOUNT',
+            title: 'Create your account',
+            text: 'Use a username and password to place orders.',
+          }
+        : {
+            eyebrow: 'CUSTOMER SIGN-IN',
+            title: 'Fresh food, made for you.',
+            text: 'Sign in to browse the menu and place an order.',
+          };
+
   const submit = async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    const credentials = { username: values.get('username'), password: values.get('password') };
+    const credentials = {
+      username: values.get('username'),
+      password: values.get('password'),
+      ...(!setupRequired ? { role: adminAccess ? 'admin' : 'customer' } : {}),
+      ...(adminAccess ? { admin_access_code: values.get('admin_access_code') } : {}),
+    };
+
     form.reset();
     setBusy(true);
     setMessage('');
     try {
-      const endpoint = setupRequired ? '/auth/setup' : '/auth/login';
+      const endpoint = setupRequired ? '/auth/setup' : creatingAccount ? '/auth/register' : '/auth/login';
       const result = await api(endpoint, credentials);
       onAuthenticated(result.user);
     } catch (e) {
@@ -191,22 +311,19 @@ function AuthScreen({ setupRequired, onAuthenticated, checking, error, onRetry }
   };
  
   return (
-    <main className={`auth-page ${setupRequired ? 'auth-setup' : 'auth-login'}`}>
+    <main className={`auth-page ${setupRequired ? 'auth-setup' : creatingAccount ? 'auth-signup' : 'auth-login'}`}>
       <div className="auth-layout">
         <aside className="auth-showcase">
           <div className="auth-brand"><span className="flame">🔥</span><span>Roadside Grill <small>&amp; Eats</small></span></div>
           <div className="auth-showcase-copy">
-            <span className="auth-eyebrow">{setupRequired ? 'FIRST-TIME SETUP' : 'RESTAURANT MANAGEMENT'}</span>
-            <h2>{setupRequired ? 'A fresh start for your grill.' : 'Good food starts with a smooth service.'}</h2>
-            <p>{setupRequired
-              ? 'Create the administrator account to keep your restaurant operations private and protected.'
-              : 'Your orders, inventory, purchasing, and cash flow are ready when you are.'}</p>
+            <span className="auth-eyebrow">{showcase.eyebrow}</span>
+            <h2>{showcase.title}</h2>
+            <p>{showcase.text}</p>
             <div className="auth-plates" aria-hidden="true"><span>🍳</span><span>🦐</span><span>🍗</span><span>🍜</span></div>
           </div>
-          <div className="auth-security-note"><span aria-hidden="true">●</span> Protected restaurant workspace</div>
         </aside>
  
-        <section className="auth-card" aria-labelledby="auth-title">
+        <section key={setupRequired ? 'setup' : authMode} className="auth-card" aria-labelledby="auth-title">
           {checking ? (
             <>
               <span className="auth-eyebrow">PLEASE WAIT</span>
@@ -222,25 +339,77 @@ function AuthScreen({ setupRequired, onAuthenticated, checking, error, onRetry }
             </>
           ) : (
             <>
-              <span className="auth-eyebrow">{setupRequired ? 'ADMINISTRATOR ACCESS' : 'ADMIN LOGIN'}</span>
-              <h1 id="auth-title">{setupRequired ? 'Create the admin account' : 'Admin log in'}</h1>
-              <p className="auth-intro">{setupRequired
-                ? 'This one-time setup is available only from the computer running the app.'
-                : 'This system is for the administrator only. Enter your credentials to continue.'}</p>
+              <span className="auth-eyebrow">{showcase.eyebrow}</span>
+              <h1 id="auth-title">
+                {setupRequired
+                  ? 'Create the admin account'
+                  : adminAccess
+                    ? creatingAccount ? 'Create admin account' : 'Admin sign in'
+                    : creatingAccount ? 'Create customer account' : 'Sign in'}
+              </h1>
+              <p className="auth-intro">
+                {setupRequired
+                  ? 'Set the admin username, password, and security code.'
+                  : adminAccess
+                    ? creatingAccount
+                      ? 'Enter the admin security code to create an account.'
+                      : 'Enter the admin security code to continue.'
+                    : creatingAccount
+                      ? 'Choose a username and password.'
+                      : 'Welcome back.'}
+              </p>
+              {!setupRequired && (
+                <div className="auth-access-switch" role="group" aria-label="Choose account type">
+                  <button type="button"
+                    className={!adminAccess ? 'active' : ''}
+                    aria-pressed={!adminAccess}
+                    onClick={() => switchMode(creatingAccount ? 'customer-create' : 'customer-signin')}>
+                    Customer
+                  </button>
+                  <button type="button"
+                    className={adminAccess ? 'active' : ''}
+                    aria-pressed={adminAccess}
+                    onClick={() => switchMode(creatingAccount ? 'admin-create' : 'admin-signin')}>
+                    Admin
+                  </button>
+                </div>
+              )}
               <form className="auth-form" onSubmit={submit}>
                 <label htmlFor="username">Username</label>
                 <input id="username" name="username" type="text" autoComplete="username"
-                  minLength="3" maxLength="32" required disabled={busy} />
+                  minLength="3" maxLength="32" pattern="[A-Za-z0-9._\-]{3,32}"
+                  autoCapitalize="none" spellCheck="false" required disabled={busy} />
                 <label htmlFor="password">Password</label>
                 <input id="password" name="password" type="password"
                   autoComplete={creatingAccount ? 'new-password' : 'current-password'}
                   minLength={creatingAccount ? 12 : undefined} maxLength="128" required disabled={busy} />
-                {creatingAccount && <small className="password-hint">Use at least 12 characters. Usernames may contain letters, numbers, dots, underscores, and hyphens.</small>}
+                {creatingAccount && <small className="password-hint">Password must be at least 12 characters.</small>}
+                {adminAccess && (
+                  <>
+                    <label htmlFor="admin-access-code">Admin security code</label>
+                    <input id="admin-access-code" name="admin_access_code" type="password"
+                      autoComplete="off" maxLength="128" required disabled={busy} />
+                  </>
+                )}
                 {message && <p className="auth-error" role="alert">{message}</p>}
                 <button className="btn auth-submit" type="submit" disabled={busy}>
-                  {busy ? 'Please wait…' : setupRequired ? 'Create admin account' : 'Log in'}
+                  {busy ? 'Please wait…' : setupRequired ? 'Create admin account' : creatingAccount ? 'Create account' : 'Sign in'}
                 </button>
               </form>
+              {!setupRequired && (
+                <p className="auth-account-switch">
+                  {creatingAccount ? 'Already have an account?' : 'Need an account?'}
+                  <button type="button" onClick={() => switchMode(
+                    adminAccess
+                      ? creatingAccount ? 'admin-signin' : 'admin-create'
+                      : creatingAccount ? 'customer-signin' : 'customer-create'
+                  )}>
+                    {creatingAccount
+                      ? adminAccess ? 'Admin sign in' : 'Sign in'
+                      : adminAccess ? 'Create admin account' : 'Create customer account'}
+                  </button>
+                </p>
+              )}
             </>
           )}
         </section>
@@ -297,6 +466,59 @@ function Dashboard({ dash }) {
     </>
   );
 }
+
+function Billing({ orders }) {
+  const totals = orders.reduce((result, order) => {
+    const method = order.payment_method || 'cash';
+    const total = Number(order.calculated_total ?? order.total);
+    result[method] += total;
+    result.total += total;
+    return result;
+  }, { total: 0, cash: 0, card: 0, gcash: 0 });
+
+  return (
+    <>
+      <Banner title="Billing" sub="Review customer bills and payment methods." />
+      <div className="stats billing-stats">
+        <Stat tone="red" icon="💳" label="Total billed"><CountUp value={totals.total} money /></Stat>
+        <Stat icon="💵" label="Cash"><CountUp value={totals.cash} money /></Stat>
+        <Stat tone="green" icon="💳" label="Card"><CountUp value={totals.card} money /></Stat>
+        <Stat tone="red" icon="📱" label="GCash / Wallet"><CountUp value={totals.gcash} money /></Stat>
+      </div>
+
+      <h2>Customer billing history</h2>
+      {orders.length === 0 ? (
+        <p className="empty">No customer bills have been placed yet.</p>
+      ) : (
+        <div className="billing-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Bill #</th><th>Customer</th><th>Items</th><th>Payment</th><th>Total</th><th>Status</th><th>Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orders.map((order) => (
+                <tr key={order.id}>
+                  <td>#{order.id}</td>
+                  <td>{order.customer || 'Walk-in'}</td>
+                  <td>{order.items}</td>
+                  <td>{order.payment_label || (order.payment_method === 'gcash' ? 'GCash / Wallet'
+                    : order.payment_method === 'card' ? 'Card' : 'Cash')}</td>
+                  <td><b>{peso(order.calculated_total ?? order.total)}</b></td>
+                  <td><span className="payment-status">Paid</span></td>
+                  <td>{new Date(order.created_at).toLocaleString([], {
+                    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+                  })}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
  
 const MENU_LAYOUT = [
   {
@@ -346,12 +568,14 @@ const MENU_LAYOUT = [
  
 const goTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
  
-function Orders({ menu, orders, act }) {
+function Orders({ menu, orders, act, showRecentOrders = true, customerView = false }) {
   const [qty, setQty] = useState({});
   const q = (id) => qty[id] || 1;
  
   const [cart, setCart] = useState({});
   const [placing, setPlacing] = useState(false);
+  const [confirmOrder, setConfirmOrder] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('cash');
  
   const menuData = MENU_LAYOUT
     .map((sec) => ({
@@ -391,12 +615,22 @@ function Orders({ menu, orders, act }) {
   const placeOrder = async () => {
     setPlacing(true);
     const left = { ...cart };
+    const paymentMessage = customerView
+      ? `Order placed. Payment: ${paymentMethod === 'gcash' ? 'GCash' : paymentMethod === 'card' ? 'Card' : 'Cash'}`
+      : `Order placed. Payment: ${paymentMethod === 'gcash' ? 'GCash' : paymentMethod === 'card' ? 'Card' : 'Cash'}`;
     const ok = await act(async () => {
-      for (const [id, n] of Object.entries(cart)) {
-        await api('/orders', { menu_item_id: Number(id), qty: n });
-        delete left[id];
+      if (customerView) {
+        await api('/orders', {
+          items: cartLines.map((line) => ({ menu_item_id: line.id, qty: line.n })),
+          payment_method: paymentMethod,
+        });
+      } else {
+        for (const [id, n] of Object.entries(cart)) {
+          await api('/orders', { menu_item_id: Number(id), qty: n, payment_method: paymentMethod });
+          delete left[id];
+        }
       }
-    }, 'Order placed!');
+    }, paymentMessage);
     setCart(ok ? {} : left);
     setPlacing(false);
   };
@@ -423,10 +657,10 @@ function Orders({ menu, orders, act }) {
  
       <div id="menu" className="menu-intro">
         <h2>Our menu</h2>
-        <p>Pick a quantity and press Done for each dish, then press Order at the bottom.</p>
+        <p>{customerView ? 'Choose your dishes and add them to your order.' : 'Pick a quantity and press Done for each dish, then press Order at the bottom.'}</p>
       </div>
  
-      {menu.length > 0 && missing > 0 && (
+      {!customerView && menu.length > 0 && missing > 0 && (
         <p className="empty">
           {missing} dish{missing === 1 ? ' is' : 'es are'} hidden because {missing === 1 ? 'it is' : 'they are'} not in your database.
           Re-import roadside_grill.sql in phpMyAdmin, then refresh this page.
@@ -471,9 +705,9 @@ function Orders({ menu, orders, act }) {
       ))}
  
       <section id="your-order" className="cart">
-        <h2>Your Order</h2>
+        <h2>Billing summary</h2>
         {cartLines.length === 0 ? (
-          <p className="empty">Nothing yet. Press Done on a dish to add it.</p>
+          <p className="empty">{customerView ? 'Add a dish from the menu to see your bill.' : 'Nothing yet. Press Done on a dish to add it.'}</p>
         ) : (
           <>
             <div className="list">
@@ -491,9 +725,34 @@ function Orders({ menu, orders, act }) {
                 </div>
               ))}
             </div>
+            <div className="billing-payment">
+                <div className="billing-payment-heading">
+                  <span>Payment method</span>
+                  <small>Choose how you’ll pay</small>
+                </div>
+                <div className="payment-options" role="radiogroup" aria-label="Payment method">
+                  {[
+                    ['cash', '💵', 'Cash', 'Pay at the counter'],
+                    ['card', '💳', 'Card', 'Debit or credit card'],
+                    ['gcash', '📱', 'GCash / Wallet', 'Online wallet'],
+                  ].map(([value, icon, label, detail]) => (
+                    <button key={value} type="button" role="radio"
+                      aria-checked={paymentMethod === value}
+                      className={'payment-option' + (paymentMethod === value ? ' selected' : '')}
+                      onClick={() => setPaymentMethod(value)}>
+                      <span className="payment-option-icon" aria-hidden="true">{icon}</span>
+                      <span className="payment-option-copy">
+                        <b>{label}</b>
+                        <small>{detail}</small>
+                      </span>
+                      <span className="payment-option-check" aria-hidden="true">✓</span>
+                    </button>
+                  ))}
+                </div>
+            </div>
             <div className="cart-total"><span>Total</span><b>{peso(cartTotal)}</b></div>
-            <button className="btn place-order" disabled={placing} onClick={placeOrder}>
-              {placing ? 'Placing order…' : `Order · ${peso(cartTotal)}`}
+            <button className="btn place-order" disabled={placing} onClick={() => setConfirmOrder(true)}>
+              {placing ? 'Placing order…' : `Place order · ${peso(cartTotal)}`}
             </button>
           </>
         )}
@@ -506,31 +765,258 @@ function Orders({ menu, orders, act }) {
         </div>
       )}
  
-      <h2>Recent Orders</h2>
-      {orders.length === 0 ? <p className="empty">No orders yet. Start adding from the menu above!</p> : (
-        <table>
-          <thead>
-            <tr><th>#</th><th>Items</th><th>Total</th><th>Time</th></tr>
-          </thead>
-          <tbody>
-            {orders.map((o) => (
-              <tr key={o.id}>
-                <td>{o.id}</td>
-                <td>{o.items}</td>
-                <td>{peso(o.total)}</td>
-                <td>{new Date(o.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {showRecentOrders && (
+        <>
+          <h2>{customerView ? 'Billing history' : 'Recent Orders'}</h2>
+          {orders.length === 0 ? <p className="empty">{customerView ? 'Your bills will appear here after checkout.' : 'No orders yet. Start adding from the menu above!'}</p> : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Bill #</th><th>Items</th><th>Total</th>
+                  {!customerView && <th>Customer</th>}
+                  <th>Payment</th><th>Status</th><th>Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orders.map((o) => (
+                  <tr key={o.id}>
+                    <td>{o.id}</td>
+                    <td>{o.items}</td>
+                    <td>{peso(o.calculated_total ?? o.total)}</td>
+                    {!customerView && <td>{o.customer || 'Walk-in'}</td>}
+                    <td>{o.payment_label || (o.payment_method === 'gcash' ? 'GCash / Online wallet'
+                      : o.payment_method === 'card' ? 'Card' : 'Cash')}</td>
+                    <td><span className="payment-status">Paid</span></td>
+                    <td>{new Date(o.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {confirmOrder && (
+            <ConfirmationDialog
+              title="Confirm your order?"
+              message={`${cartCount} ${cartCount === 1 ? 'item' : 'items'} · ${peso(cartTotal)} · ${
+                paymentMethod === 'gcash' ? 'GCash / Online wallet' : paymentMethod === 'card' ? 'Card' : 'Cash'
+              }`}
+              confirmLabel="Confirm order"
+              onCancel={() => setConfirmOrder(false)}
+              onConfirm={() => {
+                setConfirmOrder(false);
+                placeOrder();
+              }}
+            />
+          )}
+        </>
       )}
     </>
   );
 }
- 
+
+function Records({ ing, menu, act }) {
+  const [recordType, setRecordType] = useState('ingredient');
+  const [editing, setEditing] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [form, setForm] = useState({
+    name: '', unit: '', stock: '', reorder_level: '', unit_cost: '', price: '', emoji: '',
+  });
+
+  const emptyForm = () => ({
+    name: '', unit: '', stock: '', reorder_level: '', unit_cost: '', price: '', emoji: '',
+  });
+  const reset = () => {
+    setEditing(null);
+    setForm(emptyForm());
+  };
+  const changeType = (type) => {
+    setRecordType(type);
+    reset();
+  };
+  const startEdit = (record) => {
+    setEditing(record);
+    setForm(recordType === 'ingredient'
+      ? {
+          name: record.name,
+          unit: record.unit,
+          stock: record.stock,
+          reorder_level: record.reorder_level,
+          unit_cost: record.unit_cost,
+          price: '',
+          emoji: '',
+        }
+      : {
+          name: record.name,
+          unit: '',
+          stock: '',
+          reorder_level: '',
+          unit_cost: '',
+          price: record.price,
+          emoji: record.emoji,
+        });
+  };
+  const submit = async (event) => {
+    event.preventDefault();
+    const isIngredient = recordType === 'ingredient';
+    const payload = isIngredient
+      ? {
+          name: form.name.trim(),
+          unit: form.unit.trim(),
+          stock: Number(form.stock),
+          reorder_level: Number(form.reorder_level),
+          unit_cost: Number(form.unit_cost),
+        }
+      : {
+          name: form.name.trim(),
+          price: Number(form.price),
+          emoji: form.emoji.trim(),
+        };
+    const base = isIngredient ? '/ingredients' : '/menu-items';
+    const endpoint = editing ? `${base}/${editing.id}` : base;
+    const ok = await act(
+      () => api(endpoint, payload, editing ? 'PUT' : 'POST'),
+      editing ? 'Record updated' : 'Record added',
+    );
+    if (ok) reset();
+  };
+  const deleteRecord = async () => {
+    const base = deleteTarget.type === 'ingredient' ? '/ingredients' : '/menu-items';
+    const ok = await act(
+      () => api(`${base}/${deleteTarget.id}`, undefined, 'DELETE'),
+      'Record deleted',
+    );
+    if (ok) setDeleteTarget(null);
+  };
+
+  const isIngredient = recordType === 'ingredient';
+  const records = isIngredient ? ing : menu;
+
+  return (
+    <>
+      <Banner title="Record Management" sub="Add, update, and remove ingredients or menu items." />
+      <div className="record-tabs" role="group" aria-label="Record type">
+        <button type="button" className={isIngredient ? 'active' : ''}
+          aria-pressed={isIngredient} onClick={() => changeType('ingredient')}>
+          Ingredients
+        </button>
+        <button type="button" className={!isIngredient ? 'active' : ''}
+          aria-pressed={!isIngredient} onClick={() => changeType('menu')}>
+          Menu items
+        </button>
+      </div>
+
+      <form className="record-form" onSubmit={submit}>
+        <div className="record-form-heading">
+          <div>
+            <h2>{editing ? 'Edit record' : `Add ${isIngredient ? 'ingredient' : 'menu item'}`}</h2>
+            <p>{editing ? 'Update the selected record.' : 'Create a new record for the restaurant.'}</p>
+          </div>
+          {editing && <button type="button" className="record-cancel" onClick={reset}>Cancel edit</button>}
+        </div>
+        <div className="record-fields">
+          <div className="field">
+            <label htmlFor="record-name">{isIngredient ? 'Ingredient name' : 'Menu item name'}</label>
+            <input id="record-name" value={form.name} maxLength="60" required
+              onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          </div>
+          {isIngredient ? (
+            <>
+              <div className="field">
+                <label htmlFor="record-unit">Unit</label>
+                <input id="record-unit" value={form.unit} maxLength="10" required
+                  onChange={(event) => setForm({ ...form, unit: event.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="record-stock">Current stock</label>
+                <input id="record-stock" type="number" min="0" step="0.01" value={form.stock} required
+                  onChange={(event) => setForm({ ...form, stock: event.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="record-reorder">Reorder level</label>
+                <input id="record-reorder" type="number" min="0" step="0.01" value={form.reorder_level} required
+                  onChange={(event) => setForm({ ...form, reorder_level: event.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="record-cost">Unit cost</label>
+                <input id="record-cost" type="number" min="0" step="0.01" value={form.unit_cost} required
+                  onChange={(event) => setForm({ ...form, unit_cost: event.target.value })} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="field">
+                <label htmlFor="record-price">Price</label>
+                <input id="record-price" type="number" min="0" step="0.01" value={form.price} required
+                  onChange={(event) => setForm({ ...form, price: event.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="record-emoji">Emoji</label>
+                <input id="record-emoji" value={form.emoji} maxLength="8" required
+                  onChange={(event) => setForm({ ...form, emoji: event.target.value })} />
+              </div>
+            </>
+          )}
+        </div>
+        <button className="btn record-submit">{editing ? 'Save changes' : 'Add record'}</button>
+      </form>
+
+      <div className="record-table-wrap">
+        <table className="record-table">
+          <thead>
+            <tr>
+              {isIngredient
+                ? <><th>Name</th><th>Stock</th><th>Reorder</th><th>Unit cost</th><th>Actions</th></>
+                : <><th>Item</th><th>Price</th><th>Emoji</th><th>Actions</th></>}
+            </tr>
+          </thead>
+          <tbody>
+            {records.map((record) => (
+              <tr key={record.id}>
+                {isIngredient ? (
+                  <>
+                    <td><b>{record.name}</b><small>{record.unit}</small></td>
+                    <td>{num(record.stock)} {record.unit}</td>
+                    <td>{num(record.reorder_level)} {record.unit}</td>
+                    <td>{peso(record.unit_cost)}</td>
+                  </>
+                ) : (
+                  <>
+                    <td><b>{record.name}</b></td>
+                    <td>{peso(record.price)}</td>
+                    <td><span className="record-emoji">{record.emoji}</span></td>
+                  </>
+                )}
+                <td>
+                  <div className="record-actions">
+                    <button type="button" className="record-edit" onClick={() => startEdit(record)}>Edit</button>
+                    <button type="button" className="record-delete" onClick={() =>
+                      setDeleteTarget({ id: record.id, name: record.name, type: recordType })}>Delete</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {records.length === 0 && <p className="empty">No records to display.</p>}
+
+      {deleteTarget && (
+        <ConfirmationDialog
+          title="Delete record?"
+          message={`Delete “${deleteTarget.name}”? This action cannot be undone.`}
+          confirmLabel="Delete"
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={deleteRecord}
+        />
+      )}
+    </>
+  );
+}
+
 function Inventory({ ing }) {
   const [filter, setFilter] = useState('');
-  const isLow = (i) => Number(i.stock) <= Number(i.reorder_level);
+  const isLow = (i) => i.is_low === undefined
+    ? Number(i.stock) <= Number(i.reorder_level)
+    : Number(i.is_low) === 1;
   const lowCount = ing.filter(isLow).length;
   const shown = ing.filter((i) => i.name.toLowerCase().includes(filter.trim().toLowerCase()));
  

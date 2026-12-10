@@ -28,13 +28,7 @@ DELIMITER $$
 CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_create_purchase` (IN `p_ingredient_id` INT, IN `p_qty` DECIMAL(10,2))   BEGIN
   DECLARE v_cost DECIMAL(10,2);
   DECLARE v_po_id INT;
-  DECLARE EXIT HANDLER FOR SQLEXCEPTION
-  BEGIN
-    ROLLBACK;
-    RESIGNAL;
-  END;
 
-  START TRANSACTION;
   SELECT unit_cost INTO v_cost FROM ingredients WHERE id = p_ingredient_id;
   IF v_cost IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Ingredient not found';
@@ -45,11 +39,15 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_create_purchase` (IN `p_ingredie
   INSERT INTO purchase_orders (ingredient_id, qty, total_cost)
   VALUES (p_ingredient_id, p_qty, v_cost * p_qty);
   SET v_po_id = LAST_INSERT_ID();
-  COMMIT;
   SELECT v_po_id AS purchase_id;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_cart` (IN `p_items` VARCHAR(1000))   BEGIN
+DROP PROCEDURE IF EXISTS `sp_place_cart`$$
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_cart` (
+  IN `p_items` VARCHAR(1000),
+  IN `p_payment_method` VARCHAR(16),
+  IN `p_customer_id` INT
+) BEGIN
   DECLARE v_count INT;
   DECLARE v_pos INT DEFAULT 1;
   DECLARE v_part VARCHAR(40);
@@ -58,18 +56,18 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_cart` (IN `p_items` VARCHA
   DECLARE v_price DECIMAL(10,2);
   DECLARE v_order_id INT;
   DECLARE v_total DECIMAL(10,2) DEFAULT 0;
-  DECLARE EXIT HANDLER FOR SQLEXCEPTION
-  BEGIN
-    ROLLBACK;
-    RESIGNAL;
-  END;
-
+  IF p_payment_method IS NULL OR p_payment_method NOT IN ('cash', 'gcash', 'card') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Unsupported payment method';
+  END IF;
+  IF p_customer_id IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Customer account is required';
+  END IF;
   IF p_items IS NULL OR TRIM(p_items) = '' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'The order is empty';
   END IF;
 
-  START TRANSACTION;
-  INSERT INTO orders (total) VALUES (0);
+  INSERT INTO orders (total, customer_id, payment_method, payment_status)
+  VALUES (0, p_customer_id, p_payment_method, 'paid');
   SET v_order_id = LAST_INSERT_ID();
   SET v_count = 1 + LENGTH(p_items) - LENGTH(REPLACE(p_items, ',', ''));
 
@@ -91,32 +89,34 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_cart` (IN `p_items` VARCHA
     END IF;
 
     INSERT INTO order_items (order_id, menu_item_id, qty, unit_price)
-    VALUES (v_order_id, v_menu, v_qty, v_price);             -- fires trg_order_total
+    VALUES (v_order_id, v_menu, v_qty, v_price);
 
     UPDATE ingredients i JOIN recipes r ON r.ingredient_id = i.id
-    SET i.stock = i.stock - (r.qty_needed * v_qty)           -- may fire trg_low_stock_alert
+    SET i.stock = i.stock - (r.qty_needed * v_qty)
     WHERE r.menu_item_id = v_menu;
 
     SET v_total = v_total + v_price * v_qty;
     SET v_pos = v_pos + 1;
   END WHILE;
 
-  INSERT INTO cash_transactions (type, amount, description)
-  VALUES ('income', v_total, CONCAT('Order #', v_order_id));
-  COMMIT;
+  IF p_payment_method = 'cash' THEN
+    INSERT INTO cash_transactions (type, amount, description)
+    VALUES ('income', v_total, CONCAT('Order #', v_order_id));
+  END IF;
   SELECT v_order_id AS order_id;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_order` (IN `p_menu_id` INT, IN `p_qty` INT)   BEGIN
+CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_order` (
+  IN `p_menu_id` INT,
+  IN `p_qty` INT,
+  IN `p_payment_method` VARCHAR(16)
+) BEGIN
   DECLARE v_price DECIMAL(10,2);
   DECLARE v_order_id INT;
-  DECLARE EXIT HANDLER FOR SQLEXCEPTION
-  BEGIN
-    ROLLBACK;
-    RESIGNAL;
-  END;
+  IF p_payment_method IS NULL OR p_payment_method NOT IN ('cash', 'gcash', 'card') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Unsupported payment method';
+  END IF;
 
-  START TRANSACTION;
   SELECT price INTO v_price FROM menu_items WHERE id = p_menu_id;
   IF v_price IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Menu item not found';
@@ -130,7 +130,8 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_order` (IN `p_menu_id` INT
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Not enough ingredients in stock';
   END IF;
 
-  INSERT INTO orders (total) VALUES (0);
+  INSERT INTO orders (total, payment_method, payment_status)
+  VALUES (0, p_payment_method, 'paid');
   SET v_order_id = LAST_INSERT_ID();
   INSERT INTO order_items (order_id, menu_item_id, qty, unit_price)
   VALUES (v_order_id, p_menu_id, p_qty, v_price);          -- fires trg_order_total
@@ -139,9 +140,10 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_place_order` (IN `p_menu_id` INT
   SET i.stock = i.stock - (r.qty_needed * p_qty)           -- may fire trg_low_stock_alert
   WHERE r.menu_item_id = p_menu_id;
 
-  INSERT INTO cash_transactions (type, amount, description)
-  VALUES ('income', v_price * p_qty, CONCAT('Order #', v_order_id));  -- checked by trg_cash_validate
-  COMMIT;
+  IF p_payment_method = 'cash' THEN
+    INSERT INTO cash_transactions (type, amount, description)
+    VALUES ('income', v_price * p_qty, CONCAT('Order #', v_order_id));  -- checked by trg_cash_validate
+  END IF;
   SELECT v_order_id AS order_id;
 END$$
 
@@ -178,6 +180,78 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `sp_receive_purchase` (IN `p_po_id` 
   WHERE a.ingredient_id = v_ing AND a.resolved = 0 AND i.stock > i.reorder_level;
   COMMIT;
   SELECT p_po_id AS purchase_id;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `txn_create_purchase` (
+  IN `p_ingredient_id` INT,
+  IN `p_qty` DECIMAL(10,2)
+) BEGIN
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+  START TRANSACTION;
+  CALL sp_create_purchase(p_ingredient_id, p_qty);
+  COMMIT;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `txn_place_cart` (
+  IN `p_items` VARCHAR(1000),
+  IN `p_payment_method` VARCHAR(16),
+  IN `p_customer_id` INT
+) BEGIN
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+  START TRANSACTION;
+  CALL sp_place_cart(p_items, p_payment_method, p_customer_id);
+  COMMIT;
+END$$
+
+CREATE DEFINER=`root`@`localhost` PROCEDURE `txn_place_order` (
+  IN `p_menu_id` INT,
+  IN `p_qty` INT,
+  IN `p_payment_method` VARCHAR(16)
+) BEGIN
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+  START TRANSACTION;
+  CALL sp_place_order(p_menu_id, p_qty, p_payment_method);
+  COMMIT;
+END$$
+
+CREATE DEFINER=`root`@`localhost` FUNCTION `fn_is_low_stock` (`p_ingredient_id` INT)
+RETURNS TINYINT NOT DETERMINISTIC READS SQL DATA
+BEGIN
+  DECLARE v_result TINYINT DEFAULT 0;
+  SELECT IF(stock <= reorder_level, 1, 0) INTO v_result
+  FROM ingredients WHERE id = p_ingredient_id;
+  RETURN v_result;
+END$$
+
+CREATE DEFINER=`root`@`localhost` FUNCTION `fn_order_total` (`p_order_id` INT)
+RETURNS DECIMAL(10,2) NOT DETERMINISTIC READS SQL DATA
+BEGIN
+  DECLARE v_total DECIMAL(10,2) DEFAULT 0;
+  SELECT COALESCE(SUM(qty * unit_price), 0) INTO v_total
+  FROM order_items WHERE order_id = p_order_id;
+  RETURN v_total;
+END$$
+
+CREATE DEFINER=`root`@`localhost` FUNCTION `fn_payment_label` (`p_method` VARCHAR(16))
+RETURNS VARCHAR(32) DETERMINISTIC NO SQL
+BEGIN
+  RETURN CASE
+    WHEN p_method = 'gcash' THEN 'GCash / Wallet'
+    WHEN p_method = 'card' THEN 'Card'
+    ELSE 'Cash'
+  END;
 END$$
 
 DELIMITER ;
@@ -225,6 +299,7 @@ CREATE TABLE `auth_sessions` (
 CREATE TABLE `auth_users` (
   `id` int(11) NOT NULL,
   `username` varchar(32) NOT NULL,
+  `role` enum('admin','customer') NOT NULL DEFAULT 'admin',
   `password_hash` varchar(255) NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -233,8 +308,8 @@ CREATE TABLE `auth_users` (
 -- Dumping data for table `auth_users`
 --
 
-INSERT INTO `auth_users` (`id`, `username`, `password_hash`, `created_at`) VALUES
-(1, 'systemadmin_2026', 'scrypt$85436c59c774f3495b2119dae30afeb4$86efedd583c3958a5a44b04661e6e62217a403b4d841e35ed5f96061816824e8a81353e64c42a9998b39fd5d59a2cb0b4fec46db2540128073b221f75081cfa8', '2026-12-07 10:33:18');
+INSERT INTO `auth_users` (`id`, `username`, `role`, `password_hash`, `created_at`) VALUES
+(1, 'systemadmin_2026', 'admin', 'scrypt$85436c59c774f3495b2119dae30afeb4$86efedd583c3958a5a44b04661e6e62217a403b4d841e35ed5f96061816824e8a81353e64c42a9998b39fd5d59a2cb0b4fec46db2540128073b221f75081cfa8', '2026-12-07 10:33:18');
 
 -- --------------------------------------------------------
 
@@ -390,7 +465,10 @@ INSERT INTO `menu_items` (`id`, `name`, `price`, `emoji`) VALUES
 
 CREATE TABLE `orders` (
   `id` int(11) NOT NULL,
+  `customer_id` int(11) DEFAULT NULL,
   `total` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `payment_method` enum('cash','gcash','card') NOT NULL DEFAULT 'cash',
+  `payment_status` enum('paid') NOT NULL DEFAULT 'paid',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -572,7 +650,8 @@ ALTER TABLE `menu_items`
 -- Indexes for table `orders`
 --
 ALTER TABLE `orders`
-  ADD PRIMARY KEY (`id`);
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_orders_customer` (`customer_id`);
 
 --
 -- Indexes for table `order_items`
@@ -663,6 +742,12 @@ ALTER TABLE `alerts`
 --
 ALTER TABLE `auth_sessions`
   ADD CONSTRAINT `fk_auth_sessions_user` FOREIGN KEY (`user_id`) REFERENCES `auth_users` (`id`) ON DELETE CASCADE;
+
+--
+-- Constraints for table `orders`
+--
+ALTER TABLE `orders`
+  ADD CONSTRAINT `fk_orders_customer` FOREIGN KEY (`customer_id`) REFERENCES `auth_users` (`id`) ON DELETE SET NULL;
 
 --
 -- Constraints for table `order_items`
